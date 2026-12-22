@@ -151,28 +151,34 @@ def test_find_binary_uses_trusted_folders(tmp_path):
 
 
 @posix_only
-def test_resolve_cmd_prefers_cleon_when_account_set(tmp_path, monkeypatch):
+def test_resolve_cmd_uses_claude_directly_when_account_set(tmp_path, monkeypatch):
     home = tmp_path / "home"
-    make_exe(home / ".local/bin/claude")
-    cleon = make_exe(home / ".local/bin/cleon")
+    claude = make_exe(home / ".local/bin/claude")
+    make_exe(home / ".local/bin/cleon")
     monkeypatch.setattr(claude_code, "_candidate_dirs", lambda h: [str(home / ".local/bin")])
-    assert claude_code.resolve_cmd(None, env={"PATH": ""}, home=home, account="@skailex") == [
-        str(cleon),
-        "@skailex",
-    ]
-    assert claude_code.resolve_cmd(None, env={"PATH": ""}, home=home) == [str(home / ".local/bin/claude")]
+    # Account selection is via CLAUDE_CONFIG_DIR — never `cleon @account`.
+    assert claude_code.resolve_cmd(None, env={"PATH": ""}, home=home, account="@skailex") == [str(claude)]
+    assert claude_code.resolve_cmd(None, env={"PATH": ""}, home=home) == [str(claude)]
 
 
 @posix_only
-def test_claude_cmd_override_and_relative_paths_refused(tmp_path):
+def test_claude_cmd_override_and_relative_paths_refused(tmp_path, monkeypatch):
     home = tmp_path / "home"
-    exe = make_exe(home / ".local/bin/cleon")
-    cfg = SimpleNamespace(claude_cmd=f"{exe} @skailex")
-    assert claude_code.resolve_cmd(cfg, env={}, home=home) == [str(exe), "@skailex"]
+    cleon = make_exe(home / ".local/bin/cleon")
+    claude = make_exe(home / ".local/bin/claude")
+    cfg = SimpleNamespace(claude_cmd=f"{cleon} @skailex")
+    # Without an account, a custom wrapper command is kept as-is.
+    assert claude_code.resolve_cmd(cfg, env={}, home=home) == [str(cleon), "@skailex"]
     assert claude_code.resolve_cmd(SimpleNamespace(claude_cmd="./cleon"), env={}, home=home) is None
     assert (
         claude_code.resolve_cmd(None, env={"FREEFALL_CLAUDE_CMD": "cleon @x"}, home=tmp_path / "nobody") is None
     )
+    # With an account, a cleon override is ignored and `claude` is resolved instead.
+    monkeypatch.setattr(claude_code, "_candidate_dirs", lambda h: [str(home / ".local/bin")])
+    assert claude_code.resolve_cmd(cfg, env={"PATH": ""}, home=home, account="@skailex") == [str(claude)]
+    assert claude_code.resolve_cmd(
+        SimpleNamespace(claude_cmd=str(claude)), env={}, home=home, account="@skailex"
+    ) == [str(claude)]
 
 
 def test_a_cloned_repo_config_cannot_choose_the_claude_cmd(tmp_path, monkeypatch, capsys):
@@ -222,16 +228,49 @@ def test_doctor_reports_presence_and_sign_in(claude):
 
 
 def test_doctor_cleon_account_in_line(claude):
-    cfg = Config(provider="cleon:@skailex:sonnet", claude_cmd=claude.cleon)
-    # resolve_cmd with account replaces/sets @account on the override binary.
+    cfg = Config(provider="cleon:@skailex:sonnet", claude_cmd=claude.exe)
+    # Account uses plain `claude` plus CLAUDE_CONFIG_DIR; line still names @account.
     line, fix = claude_code_plan_check(cfg)
     assert "@skailex" in line and "signed in" in line and fix is None
+    assert "cleon @" not in line
 
 
 def test_claude_code_needs_no_api_key():
     assert _key_vendor("claude-code:") is None
     assert _key_vendor("cleon:@skailex:sonnet") is None
     assert _key_vendor("claude:claude-haiku-5-5") == "anthropic"
+
+
+def test_claude_config_dir_main_unset_other_resolved_realpath(tmp_path):
+    real = tmp_path / ".claude-accounts"
+    real.mkdir()
+    (real / ".main").write_text("kucherenko\n", encoding="utf-8")
+    (real / "serhii").mkdir()
+    link = tmp_path / ".cleon"
+    link.symlink_to(real)
+    env = {"CLEON_HOME": str(link)}
+    assert claude_code.claude_config_dir("@kucherenko", env=env, home=tmp_path) is None
+    assert claude_code.claude_config_dir("", env=env, home=tmp_path) is None
+    assert claude_code.claude_config_dir(None, env=env, home=tmp_path) is None
+    other = claude_code.claude_config_dir("@serhii", env=env, home=tmp_path)
+    assert other == str((real / "serhii").resolve())
+    assert ".claude-accounts" in other and ".cleon" not in Path(other).parts
+
+
+def test_child_env_applies_claude_config_dir_rules(tmp_path):
+    real = tmp_path / ".claude-accounts"
+    real.mkdir()
+    (real / ".main").write_text("kucherenko\n", encoding="utf-8")
+    (real / "talent").mkdir()
+    exe = make_exe(tmp_path / "bin" / "claude")
+    env = {"CLEON_HOME": str(real), "CLAUDE_CONFIG_DIR": "/should/not/copy", "PATH": ""}
+    plain = claude_code.child_env(str(exe), env, tmp_path)
+    assert "CLAUDE_CONFIG_DIR" not in plain
+    assert plain["CLEON_HOME"] == str(real)
+    main = claude_code.child_env(str(exe), env, tmp_path, account="@kucherenko")
+    assert "CLAUDE_CONFIG_DIR" not in main
+    other = claude_code.child_env(str(exe), env, tmp_path, account="@talent")
+    assert other["CLAUDE_CONFIG_DIR"] == str((real / "talent").resolve())
 
 
 # ------------------------------------------------------------------ lockdown / stream
@@ -275,21 +314,49 @@ def test_stub_stream_with_images_uses_stream_json_stdin(claude):
     assert any(c.get("type") == "image" for c in msg["message"]["content"])
 
 
-def test_cleon_account_provider_name_and_argv(claude):
-    cfg = Config(provider="cleon:@skailex:haiku", claude_cmd=claude.cleon, data_dir=str(claude.home / "data"))
+def test_cleon_account_provider_invokes_claude_with_config_dir(claude, monkeypatch):
+    root = claude.home / ".cleon"
+    root.mkdir()
+    (root / ".main").write_text("kucherenko\n", encoding="utf-8")
+    (root / "skailex").mkdir()
+    monkeypatch.setenv("CLEON_HOME", str(root))
+    cfg = Config(provider="cleon:@skailex:haiku", claude_cmd=claude.exe, data_dir=str(claude.home / "data"))
     p = get_provider("cleon:@skailex:haiku", cfg)
     assert p.name == "cleon:@skailex:haiku"
-    assert p.cmd == [claude.cleon, "@skailex"]
+    assert p.cmd == [claude.exe]
+    assert p.account == "@skailex"
     text = collect(p)
     assert "Safari" in text
-    # Stub logs argv before stripping the leading @account for cleon.
-    assert any("@skailex" in e.get("argv", []) for e in claude.entries())
+    entries = claude.entries()
+    assert all("@skailex" not in e.get("argv", []) for e in entries)
+    assert all(Path(e.get("argv", ["x"])[0]).name != "cleon" for e in entries if e.get("argv"))
+    first = next(e for e in entries if "CLAUDE_CONFIG_DIR" in e or "env" in e)
+    assert first.get("CLAUDE_CONFIG_DIR") == str((root / "skailex").resolve())
+    assert "CLAUDE_CONFIG_DIR" in set(first["env"])
+
+
+def test_cleon_main_account_unsets_claude_config_dir(claude, monkeypatch):
+    root = claude.home / ".cleon"
+    root.mkdir()
+    (root / ".main").write_text("kucherenko\n", encoding="utf-8")
+    monkeypatch.setenv("CLEON_HOME", str(root))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/should/not/appear")
+    cfg = Config(provider="cleon:@kucherenko", claude_cmd=claude.exe, data_dir=str(claude.home / "data"))
+    p = get_provider("cleon:@kucherenko", cfg)
+    assert p.cmd == [claude.exe]
+    text = collect(p)
+    assert "Safari" in text
+    first = claude.entries()[0]
+    assert first.get("CLAUDE_CONFIG_DIR") is None
+    env_keys = set(first["env"]) - {"CLAUDE_STUB_LOG", "CLAUDE_STUB_MODE"}
+    assert "CLAUDE_CONFIG_DIR" not in env_keys
 
 
 def test_claude_code_at_account_switches_to_cleon(claude):
-    cfg = Config(provider="claude-code:@kucherenko:sonnet", claude_cmd=claude.cleon, data_dir=str(claude.home / "d"))
+    cfg = Config(provider="claude-code:@kucherenko:sonnet", claude_cmd=claude.exe, data_dir=str(claude.home / "d"))
     p = get_provider("claude-code:@kucherenko:sonnet", cfg)
     assert p.vendor == "cleon" and p.name == "cleon:@kucherenko:sonnet"
+    assert p.cmd == [claude.exe]
 
 
 def test_trimmed_environment_has_no_api_keys(claude, monkeypatch):

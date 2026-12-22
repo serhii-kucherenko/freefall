@@ -13,10 +13,10 @@ Same boundary as the ChatGPT plan provider (providers/chatgpt.py):
   dropped (it can hold an email address or a masked key).
 
 A ChatGPT sign-in maps to `chatgpt:` (Codex CLI). A Claude Code sign-in maps
-to `claude-code:` or any `cleon:@account` (Claude Code CLI / cleon wrapper;
-Freefall only runs the CLI and never copies OAuth tokens). There is no
-Antigravity route yet. Kept in step with
-app/Sources/FreefallCore/AgentAccounts.swift and ClaudeCodePlan.swift.
+to `claude-code:` or any `cleon:@account` (Claude Code CLI with
+`CLAUDE_CONFIG_DIR` for non-main accounts; Freefall only runs `claude` and
+never copies OAuth tokens). There is no Antigravity route yet. Kept in step
+with app/Sources/FreefallCore/AgentAccounts.swift and ClaudeCodePlan.swift.
 
 Cleon account discovery and quota helpers live in `providers.claude_code` and
 are re-exported here so the CLI/brain and Swift switcher stay consistent.
@@ -37,6 +37,7 @@ from .providers import chatgpt
 from .providers.claude_code import (  # noqa: F401 — public helpers for CLI / tests
     CleonAccountStatus,
     QuotaWindow,
+    claude_config_dir,
     cleon_account_status,
     cleon_account_statuses,
     cleon_home,

@@ -2,9 +2,11 @@
 
 `claude-code:` runs the official `claude` CLI the user already installed and
 signed in with (`claude auth login`), in locked-down print mode (`-p`).
-`cleon:@account` (and `cleon:@account:<model>`) does the same through the
-`cleon` account switcher, so any local cleon account works — for example
-`cleon:@skailex`, `cleon:@skailex:sonnet`, `cleon:@kucherenko:haiku`.
+`cleon:@account` (and `cleon:@account:<model>`) does the same by invoking
+`claude` directly with `CLAUDE_CONFIG_DIR` pointed at that cleon account —
+never `cleon @account …`, because cleon's optional PTY copy wrapper hangs
+non-interactive piped commands. Examples: `cleon:@skailex`,
+`cleon:@skailex:sonnet`, `cleon:@kucherenko:haiku`.
 
 People with a Claude subscription can then run Freefall without an Anthropic
 API key. Switching to the ChatGPT plan is the existing `chatgpt:` provider
@@ -12,22 +14,24 @@ API key. Switching to the ChatGPT plan is the existing `chatgpt:` provider
 
 What Freefall does and does not do here:
 
-- It finds `claude` or `cleon` in the usual install folders, then absolute PATH
-  folders (never empty, relative or current-folder entries), or takes
-  `claude_cmd` / FREEFALL_CLAUDE_CMD (a wrapper command such as
-  `cleon @skailex`, or an absolute path). The binary and its folder must be
-  owned by root or the user and not writable by others. It never installs or
-  downloads the CLI, and every Claude command runs with that one path, a
-  trimmed environment (no API keys) and an empty folder as working folder.
+- It finds `claude` in the usual install folders, then absolute PATH folders
+  (never empty, relative or current-folder entries), or takes `claude_cmd` /
+  FREEFALL_CLAUDE_CMD when that override names `claude`. The binary and its
+  folder must be owned by root or the user and not writable by others. It
+  never installs or downloads the CLI, and every Claude command runs with
+  that one path, a trimmed environment (no API keys) and an empty folder as
+  working folder. For `cleon:@account`, account selection is only via
+  `CLAUDE_CONFIG_DIR` (unset for the `.main` account; set to the resolved
+  `<cleon_home>/<account>` otherwise).
 - It never copies or forwards the user's Claude credentials or OAuth tokens.
-  It runs the CLI for planning; sign-in probes use `claude auth status` /
-  `cleon @account auth status` (classified, never printed). For the macOS
-  account switcher it also reads only local metadata that cleon itself uses:
-  `oauthAccount.emailAddress` (and optional plan) from `.claude.json`, plus
-  usage percentages from `quota.json` — never tokens or key material. Account
-  discovery follows cleon's `accounts()` rules (`order`, `.main`, folders with
-  `.claude.json`), so non-account dirs such as `artifacts/` or `desktop-*`
-  are not listed.
+  It runs the CLI for planning; sign-in probes use `claude auth status`
+  (classified, never printed) with the same `CLAUDE_CONFIG_DIR` rule. For the
+  macOS account switcher it also reads only local metadata that cleon itself
+  uses: `oauthAccount.emailAddress` (and optional plan) from `.claude.json`,
+  plus usage percentages from `quota.json` — never tokens or key material.
+  Account discovery follows cleon's `accounts()` rules (`order`, `.main`,
+  folders with `.claude.json`), so non-account dirs such as `artifacts/` or
+  `desktop-*` are not listed.
 - Claude runs locked down: no built-in tools (`--tools ""`), every MCP tool
   denied (`--disallowedTools mcp__*`), no project MCP (`--strict-mcp-config`),
   permission prompts denied (`dontAsk` / `permission-prompts none`), sessions
@@ -72,11 +76,12 @@ SIGN_IN_HINT = "Run `claude auth login` (or `cleon login <name>`) in Terminal an
 INSTALL_HINT = (
     "Freefall could not find a trusted Claude Code CLI. Install it yourself "
     "(see code.claude.com/docs), run `claude auth login`, use `cleon:@account`, "
-    "or set claude_cmd / FREEFALL_CLAUDE_CMD to a command such as `cleon @skailex`."
+    "or set claude_cmd / FREEFALL_CLAUDE_CMD to your `claude` binary."
 )
 CLEON_HINT = (
-    "Freefall could not find a trusted `cleon`. Install cleon, or pick "
-    "`claude-code:` for the plain Claude CLI, or set FREEFALL_CLAUDE_CMD."
+    "Freefall could not find a trusted `claude` for this cleon account. Install "
+    "Claude Code (see code.claude.com/docs), run `cleon login <name>`, or pick "
+    "`claude-code:` for the plain Claude CLI."
 )
 
 # Isolation env the CLI gets on every Freefall turn (never API keys).
@@ -84,17 +89,51 @@ _ISOLATION_ENV = {
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
     "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
 }
-_CONFIG_VARS = ("CLAUDE_CONFIG_DIR", "CLEON_HOME")
 
 
-def child_env(exe: str, env: dict[str, str] | None = None, home: Path | None = None) -> dict[str, str]:
-    """Trimmed environment for the Claude / cleon CLI: no Freefall API keys."""
+def claude_config_dir(
+    account: str | None,
+    env: dict[str, str] | None = None,
+    home: Path | None = None,
+) -> str | None:
+    """Resolved `CLAUDE_CONFIG_DIR` for a cleon account, or None to leave unset.
+
+    Main account (name in `<cleon_home>/.main`) and empty/plain Claude Code must
+    leave `CLAUDE_CONFIG_DIR` unset — Claude Code rejects an explicit `~/.claude`
+    with "OAuth session expired". Non-main accounts use
+    `<realpath(cleon_home)>/<account>` (Keychain login is keyed by that path).
+    """
+    if not account or not str(account).strip():
+        return None
+    name = normalize_account(account)[1:]  # bare name without @
+    root = cleon_home(env, home)
+    if name == cleon_main_name(root):
+        return None
+    return str(root / name)
+
+
+def child_env(
+    exe: str,
+    env: dict[str, str] | None = None,
+    home: Path | None = None,
+    *,
+    account: str | None = None,
+) -> dict[str, str]:
+    """Trimmed environment for the Claude CLI: no Freefall API keys.
+
+    `CLAUDE_CONFIG_DIR` is never copied from the parent. Plain `claude-code:` and
+    `cleon:@<main>` leave it unset; non-main `cleon:@account` sets it to the
+    resolved account folder. `CLEON_HOME` is kept when the parent has it.
+    """
     env = os.environ if env is None else env
     out = chatgpt.child_env(exe, env, home)
     out.update(_ISOLATION_ENV)
-    for k in _CONFIG_VARS:
-        if k in env:
-            out[k] = env[k]
+    if "CLEON_HOME" in env:
+        out["CLEON_HOME"] = env["CLEON_HOME"]
+    out.pop("CLAUDE_CONFIG_DIR", None)
+    config_dir = claude_config_dir(account, env, home)
+    if config_dir:
+        out["CLAUDE_CONFIG_DIR"] = config_dir
     return out
 
 
@@ -429,12 +468,12 @@ def resolve_cmd(
     account: str | None = None,
     prefer: str = "claude",
 ) -> list[str] | None:
-    """Argv prefix: `[claude]`, `[cleon, @account]`, or a custom FREEFALL_CLAUDE_CMD.
+    """Argv prefix: `[claude]` or a custom FREEFALL_CLAUDE_CMD that names `claude`.
 
-    When `account` is set, Freefall prefers `cleon @account` (finding `cleon`).
-    When `claude_cmd` / FREEFALL_CLAUDE_CMD is set and no account is forced,
-    that command is used as-is (any account already in it is kept). Relative
-    paths are refused.
+    When `account` is set, Freefall still returns `[claude]` only — never
+    `cleon @account`. Account selection is applied via `CLAUDE_CONFIG_DIR` in
+    `child_env`. When `claude_cmd` / FREEFALL_CLAUDE_CMD is set and no account
+    is forced, that command is used as-is. Relative paths are refused.
     """
     if ownership_issue():
         return None
@@ -442,28 +481,24 @@ def resolve_cmd(
     home = home or Path.home()
 
     if account:
-        tag = normalize_account(account)
-        # An explicit cmd that already starts with cleon keeps extra args only
-        # when it does not already name a different account.
+        normalize_account(account)  # validate; argv stays plain `claude`
         raw = (getattr(config, "claude_cmd", "") or env.get("FREEFALL_CLAUDE_CMD") or "").strip()
         if raw:
             parts = parse_cmd(raw)
             if parts:
                 binary = parts[0]
                 expanded = os.path.expanduser(binary)
-                rest = parts[1:]
-                # Replace a leading @account in the override with the chosen one.
-                if rest and rest[0].startswith("@"):
-                    rest = rest[1:]
-                if os.path.isabs(expanded):
-                    exe = trusted_executable(expanded)
-                    return [exe, tag, *rest] if exe else None
-                if expanded != binary or "/" in binary or "\\" in binary:
-                    return None
-                found = find_binary(binary, env, home)
-                return [found, tag, *rest] if found else None
-        found = find_binary("cleon", env, home)
-        return [found, tag] if found else None
+                # Only honor overrides that name the `claude` binary; a `cleon`
+                # wrapper would hang non-interactive piped commands.
+                if Path(expanded).name == "claude":
+                    if os.path.isabs(expanded):
+                        exe = trusted_executable(expanded)
+                        return [exe] if exe else None
+                    if expanded == binary and "/" not in binary and "\\" not in binary:
+                        found = find_binary("claude", env, home)
+                        return [found] if found else None
+        found = find_binary("claude", env, home)
+        return [found] if found else None
 
     raw = (getattr(config, "claude_cmd", "") or env.get("FREEFALL_CLAUDE_CMD") or "").strip()
     if raw:
@@ -484,7 +519,14 @@ def resolve_cmd(
     return [found] if found else None
 
 
-def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | None:
+def _run(
+    argv: list[str],
+    timeout: float = 15,
+    *,
+    account: str | None = None,
+    env: dict[str, str] | None = None,
+    home: Path | None = None,
+) -> subprocess.CompletedProcess | None:
     try:
         return subprocess.run(
             argv,
@@ -492,17 +534,24 @@ def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | 
             text=True,
             timeout=timeout,
             stdin=subprocess.DEVNULL,
-            env=child_env(argv[0]),
-            cwd=str(Path.home()),
+            env=child_env(argv[0], env, home, account=account),
+            cwd=str((home or Path.home())),
         )
     except (OSError, subprocess.SubprocessError):
         return None
 
 
-def login_status(cmd: Sequence[str], run: Callable[..., Any] = _run) -> str:
-    """`signed-in`, `signed-out` or `unknown`. Classifies `… auth status`
+def login_status(
+    cmd: Sequence[str],
+    run: Callable[..., Any] = _run,
+    *,
+    account: str | None = None,
+) -> str:
+    """`signed-in`, `signed-out` or `unknown`. Classifies `claude auth status`
     JSON; the output itself is never returned or printed."""
-    r = run([*cmd, "auth", "status"])
+    argv = [*cmd, "auth", "status"]
+    # Default `_run` applies CLAUDE_CONFIG_DIR; injected test doubles take argv only.
+    r = _run(argv, account=account) if run is _run else run(argv)
     if r is None:
         return "unknown"
     text = f"{r.stdout or ''}\n{r.stderr or ''}"
@@ -520,7 +569,7 @@ def login_status(cmd: Sequence[str], run: Callable[..., Any] = _run) -> str:
 
 
 def launch_argv(cmd: Sequence[str], model: str = "", *, with_images: bool = False) -> list[str]:
-    """Locked-down `claude -p` / `cleon @account -p` command line."""
+    """Locked-down `claude -p` command line (account via `CLAUDE_CONFIG_DIR`)."""
     argv: list[str] = [*cmd, "-p"]
     if with_images:
         argv += ["--input-format", "stream-json"]
@@ -662,7 +711,7 @@ class ClaudeCodeProvider:
         if self.workdir:
             Path(self.workdir).mkdir(mode=0o700, parents=True, exist_ok=True)
         cwd = self.workdir or str(Path.home())
-        env = child_env(cmd[0])
+        env = child_env(cmd[0], account=self.account)
 
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -747,8 +796,13 @@ class ClaudeCodeProvider:
             err_task.cancel()
             if proc.returncode is None:
                 try:
-                    proc.kill()
-                    await proc.wait()
+                    proc.terminate()
+                    try:
+                        async with asyncio.timeout(3):
+                            await proc.wait()
+                    except TimeoutError:
+                        proc.kill()
+                        await proc.wait()
                 except (ProcessLookupError, OSError):
                     pass
             self.timing.mark_done()

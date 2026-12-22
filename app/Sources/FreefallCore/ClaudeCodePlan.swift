@@ -1,22 +1,25 @@
 import Foundation
 
-/// "Use my Claude plan": the brain plans through the Claude Code CLI (or
-/// `cleon @account`) the user installed and signed in with. Pure logic here,
-/// so it is testable: where to look for `claude` / `cleon`, how to build a
-/// provider spec for any account, and how to list accounts from `~/.cleon`
-/// the same way cleon does (`order`, `.main`, folders with `.claude.json`).
+/// "Use my Claude plan": the brain plans through the Claude Code CLI the user
+/// installed and signed in with. Pure logic here, so it is testable: where to
+/// look for `claude`, how to build a provider spec for any cleon account, and
+/// how to list accounts from `~/.cleon` the same way cleon does (`order`,
+/// `.main`, folders with `.claude.json`).
 ///
 /// Freefall never installs or downloads Claude Code, and never copies OAuth
-/// tokens. For the account switcher it reads only the same local metadata
-/// cleon uses: `oauthAccount.emailAddress` from `.claude.json` and usage
-/// from `quota.json`. Kept in step with `src/freefall/providers/claude_code.py`.
+/// tokens. Account selection for `cleon:@account` is done by invoking `claude`
+/// directly with `CLAUDE_CONFIG_DIR` (never `cleon @account …`, which can hang
+/// under cleon's PTY copy wrapper). For the account switcher it reads only the
+/// same local metadata cleon uses: `oauthAccount.emailAddress` from
+/// `.claude.json` and usage from `quota.json`. Kept in step with
+/// `src/freefall/providers/claude_code.py`.
 public enum ClaudeCodePlan {
     /// The name in the provider list (BrainLaunch.providers) and in UserDefaults.
     public static let providerName = "Claude Code"
 
     /// The one line shown next to the option.
     public static let explainer =
-        "Plans with your Claude subscription through the Claude Code CLI (or cleon @account). No API key; Freefall only runs the CLI and never copies your Claude sign-in. Switch to ChatGPT plan anytime for Codex."
+        "Plans with your Claude subscription through the Claude Code CLI (or a cleon @account via CLAUDE_CONFIG_DIR). No API key; Freefall only runs the CLI and never copies your Claude sign-in. Switch to ChatGPT plan anytime for Codex."
 
     public enum SignIn: Equatable, Sendable {
         case unchecked, missing, signedIn, signedOut, unknown
@@ -138,6 +141,25 @@ public enum ClaudeCodePlan {
         let raw = (readText((cleonHome as NSString).appendingPathComponent(".main")) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return raw.isEmpty ? "main" : raw
+    }
+
+    /// `CLAUDE_CONFIG_DIR` for a cleon account, or `nil` to leave it unset.
+    ///
+    /// Empty account and the `.main` account must leave `CLAUDE_CONFIG_DIR`
+    /// unset (Claude Code rejects an explicit `~/.claude`). Non-main accounts
+    /// use `<realpath(cleonHome)>/<name>` — Keychain login is keyed by that
+    /// resolved path.
+    public static func claudeConfigDir(
+        forAccount account: String,
+        cleonHome root: String,
+        readText: (String) -> String? = { try? String(contentsOfFile: $0, encoding: .utf8) }
+    ) -> String? {
+        guard let tag = normalizeAccount(account) else { return nil }
+        let name = String(tag.dropFirst())
+        let realRoot = URL(fileURLWithPath: root).resolvingSymlinksInPath()
+        let main = mainAccountName(cleonHome: realRoot.path, readText: readText)
+        if name == main { return nil }
+        return realRoot.appendingPathComponent(name).path
     }
 
     /// 0–99 from a cleon reserve file; default 5.
@@ -356,7 +378,7 @@ public enum ClaudeCodePlan {
                                  readData: readData, readText: readText) }
     }
 
-    /// Classify `claude auth status` / `cleon @account auth status` JSON.
+    /// Classify `claude auth status` JSON (account via `CLAUDE_CONFIG_DIR`).
     public static func classify(exitCode: Int32, output: String) -> SignIn {
         guard exitCode == 0 else { return .signedOut }
         guard let start = output.firstIndex(of: "{"), let end = output.lastIndex(of: "}"),

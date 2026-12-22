@@ -160,6 +160,27 @@ import Testing
                     .hasSuffix("/accounts"))
     }
 
+    @Test func claudeConfigDirMainNilOtherResolvedRealpath() throws {
+        let home = try tempCleonRoot(prefix: "ffcfghome")
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let real = home + "/.claude-accounts"
+        let link = home + "/.cleon"
+        try FileManager.default.createDirectory(atPath: real + "/serhii", withIntermediateDirectories: true)
+        try "kucherenko\n".write(toFile: real + "/.main", atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: real)
+
+        let root = ClaudeCodePlan.cleonHome(env: ["CLEON_HOME": link], home: home)
+        #expect(root == URL(fileURLWithPath: real).resolvingSymlinksInPath().path)
+        #expect(ClaudeCodePlan.claudeConfigDir(forAccount: "", cleonHome: root) == nil)
+        #expect(ClaudeCodePlan.claudeConfigDir(forAccount: "@kucherenko", cleonHome: root) == nil)
+        #expect(ClaudeCodePlan.claudeConfigDir(forAccount: "kucherenko", cleonHome: root) == nil)
+        let other = ClaudeCodePlan.claudeConfigDir(forAccount: "@serhii", cleonHome: root)
+        #expect(other == URL(fileURLWithPath: real).appendingPathComponent("serhii")
+                    .resolvingSymlinksInPath().path)
+        #expect(other?.contains(".claude-accounts") == true)
+        #expect(other?.contains("/.cleon/") != true)
+    }
+
     private func tempCleonRoot(prefix: String = "ffcleon") throws -> String {
         let root = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)")

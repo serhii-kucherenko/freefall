@@ -1,4 +1,5 @@
 import Foundation
+import FreefallClient
 import FreefallCore
 import SwiftUI
 
@@ -85,7 +86,9 @@ struct CleonAccountRow: View {
     var onSelect: () -> Void
 
     var body: some View {
-        Button(action: onSelect) {
+        Button {
+            onSelect()
+        } label: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Circle()

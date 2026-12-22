@@ -25,9 +25,17 @@ def log(entry: dict) -> None:
 
 def main(argv: list[str]) -> int:
     env_keys = sorted(k for k in os.environ if k not in ("CLAUDE_STUB_MODE", "CLAUDE_STUB_LOG"))
-    log({"argv": argv[1:], "env": env_keys, "path": os.environ.get("PATH", ""), "cwd": os.getcwd()})
+    log(
+        {
+            "argv": argv[1:],
+            "env": env_keys,
+            "CLAUDE_CONFIG_DIR": os.environ.get("CLAUDE_CONFIG_DIR"),
+            "path": os.environ.get("PATH", ""),
+            "cwd": os.getcwd(),
+        }
+    )
 
-    # cleon @account … → strip the account tag so the rest matches claude.
+    # Legacy: cleon @account … → strip the account tag (Freefall now invokes claude directly).
     if argv[1:2] and argv[1].startswith("@"):
         argv = [argv[0], *argv[2:]]
 

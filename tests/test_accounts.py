@@ -246,3 +246,18 @@ def test_cleon_format_reset_span_and_quota_line():
     assert accounts.format_quota_line(window, now=1_000_000) == "33% · resets in 31m"
     assert accounts.format_quota_line(window, now=1_000_000, label="5h") == "5h 33% · resets in 31m"
     assert accounts.format_quota_line(accounts.QuotaWindow(0, None, False)) == "—"
+
+
+def test_claude_config_dir_main_nil_other_realpath(tmp_path: Path):
+    real = tmp_path / ".claude-accounts"
+    real.mkdir()
+    _write(real / ".main", "kucherenko\n")
+    (real / "serhii").mkdir()
+    link = tmp_path / ".cleon"
+    link.symlink_to(real)
+    env = {"CLEON_HOME": str(link)}
+    assert accounts.claude_config_dir("@kucherenko", env=env, home=tmp_path) is None
+    assert accounts.claude_config_dir("", env=env, home=tmp_path) is None
+    path = accounts.claude_config_dir("@serhii", env=env, home=tmp_path)
+    assert path == str((real / "serhii").resolve())
+    assert path == str(accounts.cleon_home(env, tmp_path) / "serhii")

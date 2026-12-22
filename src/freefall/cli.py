@@ -772,13 +772,17 @@ def claude_code_plan_check(cfg: Config, resolve=None, status=None) -> tuple[str,
             "Claude Code CLI not found (optional: Claude plan via claude-code: or cleon:@account)"
         )
         return hint, (claude_code.CLEON_HINT if vendor == "cleon" else claude_code.INSTALL_HINT) if selected else None
-    state = (status or claude_code.login_status)(cmd)
+    state = (
+        status(cmd)
+        if status
+        else claude_code.login_status(cmd, account=account)
+    )
     words = {
         "signed-in": "signed in",
         "signed-out": "not signed in",
         "unknown": "sign-in state unknown",
     }[state]
-    shown = " ".join(cmd)
+    shown = " ".join(cmd) + (f" {account}" if account else "")
     how = (
         f"--provider cleon:{account}"
         if account

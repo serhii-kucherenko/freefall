@@ -277,10 +277,11 @@ class Config:
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
 
     # Claude Code plan (provider "claude-code:" or "cleon:@account"): runs the
-    # user's own Claude CLI / cleon wrapper. "" = find a trusted `claude` (or
-    # `cleon` when the provider is cleon:@account). Else a command string such
-    # as `cleon @skailex` or an absolute path. FREEFALL_CLAUDE_CMD sets the
-    # same. Never installed by Freefall, and never set by ./freefall.toml.
+    # user's own `claude` CLI. "" = find a trusted `claude`. Else a command
+    # string such as an absolute path to `claude`. For `cleon:@account`, Freefall
+    # still invokes `claude` and sets `CLAUDE_CONFIG_DIR` (never `cleon @…`).
+    # FREEFALL_CLAUDE_CMD sets the same. Never installed by Freefall, and never
+    # set by ./freefall.toml.
     claude_cmd: str = ""
 
     # Ollama: thinking is off by default so thinking models

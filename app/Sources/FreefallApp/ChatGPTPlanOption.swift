@@ -50,7 +50,9 @@ extension AppState {
         brainSettingsChanged()
     }
 
-    /// Look for Claude Code / cleon and refresh cleon account status + quota.
+    /// Look for Claude Code and refresh cleon account status + quota.
+    /// Auth probes always run `claude auth status` directly (never
+    /// `cleon @account …`) with `CLAUDE_CONFIG_DIR` set per account rules.
     func checkClaudeCodePlan(then done: (() -> Void)? = nil) {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let env = ProcessInfo.processInfo.environment
@@ -60,25 +62,32 @@ extension AppState {
             let root = ClaudeCodePlan.cleonHome(env: env, home: home)
             let statuses = ClaudeCodePlan.accountStatuses(cleonHome: root, userHome: home)
             let accounts = statuses.map(\.tag)
-            let wantCleon = !(self?.cleonAccount.isEmpty ?? true)
-            let binary = wantCleon ? "cleon" : "claude"
-            let found = ClaudeCodePlan.find(binary: binary, path: env["PATH"], home: home,
-                                            explicitCmd: env["FREEFALL_CLAUDE_CMD"], nvmBins: nvm,
+            // Never honor a `cleon …` override: cleon's PTY copy wrapper hangs
+            // non-interactive probes. Only an override that names `claude`.
+            let explicitClaude: String? = {
+                guard let raw = env["FREEFALL_CLAUDE_CMD"]?
+                    .trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty
+                else { return nil }
+                let first = raw.split(whereSeparator: \.isWhitespace).map(String.init).first ?? ""
+                let name = ((first as NSString).expandingTildeInPath as NSString).lastPathComponent
+                return name == "claude" ? raw : nil
+            }()
+            let found = ClaudeCodePlan.find(binary: "claude", path: env["PATH"], home: home,
+                                            explicitCmd: explicitClaude, nvmBins: nvm,
                                             isTrusted: { ChatGPTPlan.trustedExecutable($0) })
-                ?? ClaudeCodePlan.find(binary: "claude", path: env["PATH"], home: home,
-                                       explicitCmd: env["FREEFALL_CLAUDE_CMD"], nvmBins: nvm,
-                                       isTrusted: { ChatGPTPlan.trustedExecutable($0) })
             let result: ClaudeCodePlan.SignIn
             if let found {
-                var argv = [String]()
-                if let tag = ClaudeCodePlan.normalizeAccount(self?.cleonAccount ?? ""),
-                   (found as NSString).lastPathComponent == "cleon" || wantCleon {
-                    argv = [tag, "auth", "status"]
-                } else {
-                    argv = ["auth", "status"]
+                var child = ChatGPTPlan.childEnvironment(env, codex: found, home: home, nvmBins: nvm)
+                child.removeValue(forKey: "CLAUDE_CONFIG_DIR")
+                if let cleonHome = env["CLEON_HOME"], !cleonHome.isEmpty {
+                    child["CLEON_HOME"] = cleonHome
                 }
-                let child = ChatGPTPlan.childEnvironment(env, codex: found, home: home, nvmBins: nvm)
-                result = Self.claudeAuthStatus(found, arguments: argv, env: child, home: home)
+                if let configDir = ClaudeCodePlan.claudeConfigDir(
+                    forAccount: self?.cleonAccount ?? "", cleonHome: root
+                ) {
+                    child["CLAUDE_CONFIG_DIR"] = configDir
+                }
+                result = Self.claudeAuthStatus(found, arguments: ["auth", "status"], env: child, home: home)
             } else {
                 result = .missing
             }

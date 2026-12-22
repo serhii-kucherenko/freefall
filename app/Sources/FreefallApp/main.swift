@@ -115,7 +115,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         } else {
             state.pickFirstModel { [weak self] in
                 guard let self else { return }
-                if self.state.modelOffer != nil, self.state.chatgptSignIn == .unchecked { self.state.checkChatGPTPlan() }
+                if self.state.modelOffer != nil {
+                    if self.state.chatgptSignIn == .unchecked { self.state.checkChatGPTPlan() }
+                    if self.state.claudeCodeSignIn == .unchecked { self.state.checkClaudeCodePlan() }
+                }
                 self.state.connect()
             }
         }

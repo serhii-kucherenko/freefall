@@ -55,6 +55,9 @@ public enum BrainLaunch {
                  defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
+        Provider(name: ClaudeCodePlan.providerName, vendor: "claude-code", keyAccount: nil,
+                 defaultModel: "default",
+                 keyHint: "Uses your Claude Code CLI or cleon @account (claude auth login), no API key"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
@@ -288,7 +291,12 @@ public enum BrainLaunch {
     }
 
     /// "OpenRouter" + "google/gemini-3.1-flash-lite" -> "openrouter:google/gemini-3.1-flash-lite".
-    public static func spec(provider name: String, model: String) -> String {
+    /// Claude Code with a cleon account uses `ClaudeCodePlan.spec` instead
+    /// (callers that know the account pass it via AppState.providerSpec).
+    public static func spec(provider name: String, model: String, cleonAccount: String = "") -> String {
+        if name == ClaudeCodePlan.providerName {
+            return ClaudeCodePlan.spec(account: cleonAccount, model: model)
+        }
         let p = provider(named: name)
         let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
         return "\(p.vendor):\(m.isEmpty ? p.defaultModel : m)"

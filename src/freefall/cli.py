@@ -129,6 +129,8 @@ def _key_vendor(spec: str) -> str | None:
         "whisper-local",
         "chatgpt",
         "codex",
+        "claude-code",
+        "cleon",
         "parakeet",
         "canary",
         "whisper",
@@ -578,7 +580,8 @@ def _model_fixes(
         fixes.append(
             "No model is reachable: no API key in the environment and no local server running. Pick one: "
             "export OPENROUTER_API_KEY=... (one key, many models), start Ollama (ollama serve), or "
-            "use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:. "
+            "use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:, "
+            "or your Claude plan: --provider claude-code: / cleon:@account (e.g. cleon:@skailex:sonnet). "
             "Using the app instead? Paste the key in Freefall.app > Settings > Models; the app hands it "
             "only to the brain it starts, not to this terminal. To try it with no model at all: "
             "freefall run --provider fake:demo --text hi"
@@ -745,6 +748,49 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     return line, fix
 
 
+def claude_code_plan_check(cfg: Config, resolve=None, status=None) -> tuple[str, str | None]:
+    """(status line, fix or None) for Claude Code / cleon. Runs only
+    `… auth status` and reports its category; credential files are never opened."""
+    from .providers import claude_code
+
+    vendor, rest = split_spec(cfg.provider)
+    selected = vendor in ("claude-code", "cleon")
+    account = None
+    if vendor == "cleon" or (vendor == "claude-code" and rest.startswith("@")):
+        try:
+            account, _ = claude_code.parse_cleon_rest(rest or "")
+        except ValueError:
+            account = None
+    resolve = resolve or (lambda c: claude_code.resolve_cmd(c, account=account))
+    cmd = resolve(cfg)
+    if not cmd:
+        if claude_code.ownership_issue():
+            line = "Claude Code CLI lookup skipped (file ownership checks unavailable on this platform)"
+            fix = "Freefall cannot verify Claude Code CLI file ownership. Choose another provider."
+            return line, fix if selected else None
+        hint = (
+            "Claude Code CLI not found (optional: Claude plan via claude-code: or cleon:@account)"
+        )
+        return hint, (claude_code.CLEON_HINT if vendor == "cleon" else claude_code.INSTALL_HINT) if selected else None
+    state = (status or claude_code.login_status)(cmd)
+    words = {
+        "signed-in": "signed in",
+        "signed-out": "not signed in",
+        "unknown": "sign-in state unknown",
+    }[state]
+    shown = " ".join(cmd)
+    how = (
+        f"--provider cleon:{account}"
+        if account
+        else "--provider claude-code: or cleon:@account"
+    )
+    line = f"Claude Code CLI ({shown}), {words}" + ("; selected" if selected else f"; use it with {how}")
+    fix = None
+    if selected and state in ("signed-out", "unknown"):
+        fix = f"The Claude Code plan is selected but the CLI is {words}. {claude_code.SIGN_IN_HINT}"
+    return line, fix
+
+
 def agent_accounts_check(detect=None) -> list[str]:
     """`codex login status`, `claude auth status` and `agy login --status`, at
     once, each with a deadline; categories only, no credential file opened."""
@@ -844,6 +890,8 @@ def cmd_doctor(args) -> int:
     print_report(f"Voice (speech-to-text): {voice_line}", rest="  ")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print_report(f"ChatGPT plan: {plan_line}", rest="  ")
+    claude_line, claude_fix = claude_code_plan_check(cfg)
+    print_report(f"Claude Code plan: {claude_line}", rest="  ")
     print_report("Agent CLIs signed in on this Mac (their own status command only):")
     for line in agent_accounts_check():
         print_report(line, first="  ", rest="    ")
@@ -851,6 +899,9 @@ def cmd_doctor(args) -> int:
     up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
+    if "signed in" in claude_line and "not signed in" not in claude_line:
+        up.add("claude-code")
+        up.add("cleon")
     fixes = app_fixes + doctor_fixes(perms, keys, up, cfg, _host_app(), selection, app_installed=has_app)
     if has_app:
         # Not fixes: turning these on helps only `freefall run` in this terminal, never Freefall.app.
@@ -864,6 +915,8 @@ def cmd_doctor(args) -> int:
         fixes.append(voice_fix)
     if plan_fix:
         fixes.append(plan_fix)
+    if claude_fix:
+        fixes.append(claude_fix)
     for note in doctor_notes(cfg):
         print()
         print_report(f"Note: {note}", rest="  ")

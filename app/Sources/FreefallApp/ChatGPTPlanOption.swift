@@ -25,18 +25,97 @@ extension AppState {
         } else {
             // Never back to the Demo model: the user already chose a real one.
             let before = defaults.string(forKey: "providerBeforeChatGPT")
-            provider = ModelChoice.providerAfterChatGPTOff(previous: before)
+            provider = ModelChoice.providerAfterPlanOff(previous: before, excluding: ChatGPTPlan.providerName)
             model = (provider == before ? defaults.string(forKey: "modelBeforeChatGPT") : nil)
                 ?? ModelChoice.preselectedModel(provider: provider)
         }
         brainSettingsChanged()
     }
 
+    var useClaudeCodePlan: Bool { provider == ClaudeCodePlan.providerName }
+
+    func setUseClaudeCodePlan(_ on: Bool) {
+        guard on != useClaudeCodePlan else { return }
+        if on {
+            defaults.set(provider, forKey: "providerBeforeClaudeCode")
+            defaults.set(model, forKey: "modelBeforeClaudeCode")
+            provider = ClaudeCodePlan.providerName
+            model = BrainLaunch.provider(named: provider).defaultModel
+        } else {
+            let before = defaults.string(forKey: "providerBeforeClaudeCode")
+            provider = ModelChoice.providerAfterPlanOff(previous: before, excluding: ClaudeCodePlan.providerName)
+            model = (provider == before ? defaults.string(forKey: "modelBeforeClaudeCode") : nil)
+                ?? ModelChoice.preselectedModel(provider: provider)
+        }
+        brainSettingsChanged()
+    }
+
+    /// Look for Claude Code / cleon and list `~/.cleon` account folders.
+    func checkClaudeCodePlan(then done: (() -> Void)? = nil) {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let env = ProcessInfo.processInfo.environment
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            let nvm = (try? FileManager.default.contentsOfDirectory(atPath: home + "/.nvm/versions/node"))?
+                .map { "\(home)/.nvm/versions/node/\($0)/bin" } ?? []
+            let accounts = ClaudeCodePlan.listAccounts(
+                cleonHome: ClaudeCodePlan.cleonHome(env: env, home: home))
+            let wantCleon = !(self?.cleonAccount.isEmpty ?? true)
+            let binary = wantCleon ? "cleon" : "claude"
+            let found = ClaudeCodePlan.find(binary: binary, path: env["PATH"], home: home,
+                                            explicitCmd: env["FREEFALL_CLAUDE_CMD"], nvmBins: nvm,
+                                            isTrusted: { ChatGPTPlan.trustedExecutable($0) })
+                ?? ClaudeCodePlan.find(binary: "claude", path: env["PATH"], home: home,
+                                       explicitCmd: env["FREEFALL_CLAUDE_CMD"], nvmBins: nvm,
+                                       isTrusted: { ChatGPTPlan.trustedExecutable($0) })
+            let result: ClaudeCodePlan.SignIn
+            if let found {
+                var argv = [String]()
+                if let tag = ClaudeCodePlan.normalizeAccount(self?.cleonAccount ?? ""),
+                   (found as NSString).lastPathComponent == "cleon" || wantCleon {
+                    argv = [tag, "auth", "status"]
+                } else {
+                    argv = ["auth", "status"]
+                }
+                let child = ChatGPTPlan.childEnvironment(env, codex: found, home: home, nvmBins: nvm)
+                result = Self.claudeAuthStatus(found, arguments: argv, env: child, home: home)
+            } else {
+                result = .missing
+            }
+            DispatchQueue.main.async {
+                self?.claudeCodeSignIn = result
+                // Detected folders fill the picker; empty cleonAccount keeps
+                // the plain `claude` CLI until the user picks or types one.
+                self?.cleonAccounts = accounts
+                done?()
+            }
+        }
+    }
+
+    private static func claudeAuthStatus(_ exe: String, arguments: [String], env: [String: String],
+                                         home: String) -> ClaudeCodePlan.SignIn {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: exe)
+        p.arguments = arguments
+        p.environment = env
+        p.currentDirectoryURL = URL(fileURLWithPath: home)
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = out
+        p.standardInput = FileHandle.nullDevice
+        do { try p.run() } catch { return .unknown }
+        let deadline = Date().addingTimeInterval(10)
+        while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        if p.isRunning { stop(p); return .unknown }
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        return ClaudeCodePlan.classify(exitCode: p.terminationStatus, output: text)
+    }
+
     /// What the popover offers while the selected model cannot do real work
-    /// (the Demo model, or a provider with no key): the ChatGPT plan when the
-    /// Codex CLI is signed in, else a provider whose key is saved, else Settings.
+    /// (the Demo model, or a provider with no key): ChatGPT plan, Claude plan,
+    /// a provider whose key is saved, else Settings.
     var modelOffer: ModelChoice.Offer? {
-        ModelChoice.offer(provider: provider, chatgpt: chatgptSignIn, keySaved: keyIsSaved)
+        ModelChoice.offer(provider: provider, chatgpt: chatgptSignIn, keySaved: keyIsSaved,
+                          claude: claudeCodeSignIn)
     }
 
     /// The offer's button. Returns false when there is nothing to switch to
@@ -47,6 +126,8 @@ extension AppState {
         guard let name = modelOffer?.provider else { return false }
         if name == ChatGPTPlan.providerName {
             setUseChatGPTPlan(true)
+        } else if name == ClaudeCodePlan.providerName {
+            setUseClaudeCodePlan(true)
         } else {
             provider = name
             model = ModelChoice.preselectedModel(provider: name)
@@ -257,6 +338,12 @@ extension AppState {
                 case .signedOut?: self.chatgptSignIn = .signedOut
                 case .missing?: self.chatgptSignIn = .missing
                 default: self.chatgptSignIn = .unknown
+                }
+                switch found[.claude] {
+                case .signedIn?: self.claudeCodeSignIn = .signedIn
+                case .signedOut?: self.claudeCodeSignIn = .signedOut
+                case .missing?: self.claudeCodeSignIn = .missing
+                default: self.claudeCodeSignIn = .unknown
                 }
             }
         }

@@ -48,10 +48,9 @@ public enum AgentCLI: String, CaseIterable, Sendable {
     public var route: AgentRoute {
         switch self {
         case .codex: return .provider(ChatGPTPlan.providerName)
-        // Anthropic's terms do not let other apps route requests through a
-        // Claude Free, Pro, Max or Ultra plan, so a signed-in Claude Code
-        // leads to the Anthropic API key instead (docs/onboarding.md).
-        case .claude: return .manual("Anthropic")
+        // Claude Code CLI / cleon:@account: Freefall only runs the CLI (same
+        // boundary as chatgpt:), never copies OAuth tokens.
+        case .claude: return .provider(ClaudeCodePlan.providerName)
         // No Antigravity route yet; Gemini with a key is the nearest one.
         case .antigravity: return .manual("Gemini")
         }
@@ -61,7 +60,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
     public var cardLine: String {
         switch self {
         case .codex: return "Your ChatGPT plan through the Codex CLI. No API key."
-        case .claude: return "Anthropic lets only its own apps use a Claude plan. Add an Anthropic API key instead."
+        case .claude: return "Your Claude plan through Claude Code or cleon @account. No API key."
         case .antigravity: return "Freefall cannot use Antigravity yet. A Gemini API key works today."
         }
     }
@@ -70,7 +69,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
     public var buttonTitle: String {
         switch self {
         case .codex: return "Use ChatGPT"
-        case .claude: return "Add Anthropic key"
+        case .claude: return "Use Claude Code"
         case .antigravity: return "Add Gemini key"
         }
     }
@@ -250,7 +249,7 @@ public enum AgentAccounts {
 
     /// Environment variables a CLI keeps besides `ChatGPTPlan.childEnvironment`'s:
     /// where it keeps its own settings. Never a key.
-    static let configVariables = ["CLAUDE_CONFIG_DIR"]
+    static let configVariables = ["CLAUDE_CONFIG_DIR", "CLEON_HOME"]
 
     /// The status of one CLI: find it, run its status command, classify.
     public static func check(_ cli: AgentCLI, env: [String: String], home: String, nvmBins: [String] = [],

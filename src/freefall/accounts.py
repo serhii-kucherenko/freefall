@@ -12,10 +12,10 @@ Same boundary as the ChatGPT plan provider (providers/chatgpt.py):
   tokens; the CLI keeps its own state. The output is reduced to a category and
   dropped (it can hold an email address or a masked key).
 
-Only a ChatGPT sign-in can be used as a model today (`chatgpt:`). Anthropic's
-terms do not let other apps route requests through a Claude Free, Pro, Max or
-Ultra plan, so a signed-in Claude Code leads to an Anthropic API key instead.
-There is no Antigravity route yet. Kept in step with
+A ChatGPT sign-in maps to `chatgpt:` (Codex CLI). A Claude Code sign-in maps
+to `claude-code:` or any `cleon:@account` (Claude Code CLI / cleon wrapper;
+Freefall only runs the CLI and never copies OAuth tokens). There is no
+Antigravity route yet. Kept in step with
 app/Sources/FreefallCore/AgentAccounts.swift.
 """
 
@@ -91,7 +91,7 @@ CLIS = (
         "claude",
         ("auth", "status"),
         "Claude",
-        "an Anthropic API key (other apps may not use a Claude plan)",
+        "provider claude-code: or cleon:@account (no API key)",
         _classify_claude,
     ),
     AgentCLI(
@@ -104,7 +104,7 @@ CLIS = (
     ),
 )
 
-_CONFIG_VARS = ("CLAUDE_CONFIG_DIR",)  # where a CLI keeps its own settings; never a key
+_CONFIG_VARS = ("CLAUDE_CONFIG_DIR", "CLEON_HOME")  # where a CLI keeps its own settings; never a key
 
 
 def find(cli: AgentCLI, env: dict[str, str] | None = None, home: Path | None = None) -> str | None:

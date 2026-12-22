@@ -36,6 +36,9 @@ struct PopoverView: View {
             if let offer = state.modelOffer {
                 modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
             }
+            if showsPlanSwitcher {
+                planAccountSwitcher.padding(.horizontal, 14).padding(.bottom, 10)
+            }
             askField.padding(.horizontal, 14)
             talkHint.padding(.horizontal, 14).padding(.top, 6)
             if let note = state.talkMovedNote ?? state.shortcutNote {
@@ -106,6 +109,93 @@ struct PopoverView: View {
             if failed { Button("Retry") { state.connect() }.buttonStyle(LinkButton()) }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    /// Codex / cleon quick switch when either plan (or a cleon folder) is around.
+    private var showsPlanSwitcher: Bool {
+        state.useChatGPTPlan || state.useClaudeCodePlan
+            || state.chatgptSignIn.usable || !state.cleonAccountStatuses.isEmpty
+    }
+
+    /// One-click switch between ChatGPT (Codex) and each logged-in cleon account.
+    var planAccountSwitcher: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("Plan").font(T.caption).foregroundStyle(P.ink3)
+                Spacer(minLength: 0)
+                Button("Refresh") { state.checkClaudeCodePlan(); state.checkChatGPTPlan() }
+                    .buttonStyle(LinkButton())
+            }
+            Menu {
+                Button {
+                    state.setUseChatGPTPlan(true)
+                } label: {
+                    Label(state.useChatGPTPlan ? "Codex · selected" : "Codex (ChatGPT plan)",
+                          systemImage: state.useChatGPTPlan ? "checkmark" : "bubble.left")
+                }
+                .disabled(!state.chatgptSignIn.usable && !state.useChatGPTPlan)
+                if !state.cleonAccountStatuses.isEmpty {
+                    Divider()
+                    ForEach(state.cleonAccountStatuses) { account in
+                        Button {
+                            state.selectCleonAccount(account.tag)
+                        } label: {
+                            Label {
+                                Text("\(account.tag) · \(account.ready.label)")
+                            } icon: {
+                                Image(systemName: state.cleonAccount == account.tag && state.useClaudeCodePlan
+                                      ? "checkmark" : "circle")
+                            }
+                        }
+                        .disabled(!account.loggedIn)
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.left.arrow.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(P.ink3)
+                    Text(planSwitcherTitle)
+                        .font(T.callout)
+                        .foregroundStyle(P.ink)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(P.ink3)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).stroke(P.hairline, lineWidth: 0.5))
+            }
+            .menuStyle(.borderlessButton)
+            .accessibilityLabel("Switch plan or cleon account")
+            if state.useClaudeCodePlan, let selected = state.cleonAccountStatuses.first(where: { $0.tag == state.cleonAccount }) {
+                HStack(spacing: 10) {
+                    Text(ClaudeCodePlan.formatQuotaLine(selected.fiveHour, label: "5h"))
+                        .font(T.caption.monospacedDigit()).foregroundStyle(P.ink3)
+                    Text(ClaudeCodePlan.formatQuotaLine(selected.sevenDay, label: "Weekly"))
+                        .font(T.caption.monospacedDigit()).foregroundStyle(P.ink3)
+                }
+            }
+        }
+        .onAppear {
+            if state.chatgptSignIn == .unchecked { state.checkChatGPTPlan() }
+            if state.claudeCodeSignIn == .unchecked { state.checkClaudeCodePlan() }
+        }
+    }
+
+    private var planSwitcherTitle: String {
+        if state.useChatGPTPlan { return "Codex · ChatGPT plan" }
+        if state.useClaudeCodePlan {
+            if state.cleonAccount.isEmpty { return "Claude Code (default)" }
+            if let status = state.cleonAccountStatuses.first(where: { $0.tag == state.cleonAccount }) {
+                return "\(status.tag) · \(status.ready.label)"
+            }
+            return "cleon \(state.cleonAccount)"
+        }
+        return "Switch plan"
     }
 
     /// The selected model cannot do real work (the Demo model, or no key):

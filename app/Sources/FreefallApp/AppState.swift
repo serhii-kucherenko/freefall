@@ -357,8 +357,10 @@ final class AppState: ObservableObject {
     @Published var cleonAccount: String {
         didSet { defaults.set(cleonAccount, forKey: "cleonAccount") }
     }
-    /// Detected cleon accounts from `~/.cleon` directory names (never credentials).
+    /// Detected cleon account tags in priority order (from `order` / `.main`).
     @Published var cleonAccounts: [String] = []
+    /// Status + quota for each cleon account (email / used % only; never tokens).
+    @Published var cleonAccountStatuses: [ClaudeCodePlan.AccountStatus] = []
     /// Onboarding's "Signed in on this Mac": each agent CLI's own status check (category only).
     @Published var agentAccounts: [AgentCLI: AgentAccount] = [:]
     /// The onboarding page a first run left off on (`OnboardingStep.key`), so a

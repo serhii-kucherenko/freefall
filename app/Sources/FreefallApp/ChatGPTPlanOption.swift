@@ -50,15 +50,16 @@ extension AppState {
         brainSettingsChanged()
     }
 
-    /// Look for Claude Code / cleon and list `~/.cleon` account folders.
+    /// Look for Claude Code / cleon and refresh cleon account status + quota.
     func checkClaudeCodePlan(then done: (() -> Void)? = nil) {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let env = ProcessInfo.processInfo.environment
             let home = FileManager.default.homeDirectoryForCurrentUser.path
             let nvm = (try? FileManager.default.contentsOfDirectory(atPath: home + "/.nvm/versions/node"))?
                 .map { "\(home)/.nvm/versions/node/\($0)/bin" } ?? []
-            let accounts = ClaudeCodePlan.listAccounts(
-                cleonHome: ClaudeCodePlan.cleonHome(env: env, home: home))
+            let root = ClaudeCodePlan.cleonHome(env: env, home: home)
+            let statuses = ClaudeCodePlan.accountStatuses(cleonHome: root, userHome: home)
+            let accounts = statuses.map(\.tag)
             let wantCleon = !(self?.cleonAccount.isEmpty ?? true)
             let binary = wantCleon ? "cleon" : "claude"
             let found = ClaudeCodePlan.find(binary: binary, path: env["PATH"], home: home,
@@ -83,12 +84,21 @@ extension AppState {
             }
             DispatchQueue.main.async {
                 self?.claudeCodeSignIn = result
-                // Detected folders fill the picker; empty cleonAccount keeps
+                // Detected accounts fill the picker; empty cleonAccount keeps
                 // the plain `claude` CLI until the user picks or types one.
                 self?.cleonAccounts = accounts
+                self?.cleonAccountStatuses = statuses
                 done?()
             }
         }
+    }
+
+    /// Select a logged-in cleon account (or clear to plain Claude Code) and switch the plan on.
+    func selectCleonAccount(_ tag: String) {
+        cleonAccount = ClaudeCodePlan.normalizeAccount(tag) ?? ""
+        if !useClaudeCodePlan { setUseClaudeCodePlan(true) }
+        else { brainSettingsChanged() }
+        checkClaudeCodePlan()
     }
 
     private static func claudeAuthStatus(_ exe: String, arguments: [String], env: [String: String],

@@ -77,9 +77,9 @@ CONFIG_PATHS = [
 # A config file in the working directory can ride along with a cloned repo.
 # It may not reroute API traffic, screen frames or voice (provider, stt,
 # live_provider, grounder, decider), pick which env vars are
-# read as keys, weaken the safety check, or choose a program to run (codex_bin).
-# The user config and an explicit --config path keep full trust; environment
-# variables still apply.
+# read as keys, weaken the safety check, or choose a program to run
+# (codex_bin, claude_cmd). The user config and an explicit --config path keep
+# full trust; environment variables still apply.
 CWD_CONFIG_UNTRUSTED = frozenset(
     {
         "base_urls",
@@ -100,6 +100,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "dexter_url",
         "dexter_allow_cleartext",
         "codex_bin",
+        "claude_cmd",
         # Where the screen and the voice go: a cloned repo must not pick
         # another company than the one the user chose.
         "provider",
@@ -274,6 +275,13 @@ class Config:
     # installed or downloaded by Freefall, and never set by ./freefall.toml.
     codex_bin: str = ""
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
+
+    # Claude Code plan (provider "claude-code:" or "cleon:@account"): runs the
+    # user's own Claude CLI / cleon wrapper. "" = find a trusted `claude` (or
+    # `cleon` when the provider is cleon:@account). Else a command string such
+    # as `cleon @skailex` or an absolute path. FREEFALL_CLAUDE_CMD sets the
+    # same. Never installed by Freefall, and never set by ./freefall.toml.
+    claude_cmd: str = ""
 
     # Ollama: thinking is off by default so thinking models
     # answer with command lines fast. [ollama] think = true keeps it on for

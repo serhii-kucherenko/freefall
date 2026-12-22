@@ -351,6 +351,14 @@ final class AppState: ObservableObject {
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
+    /// "Use my Claude plan": Claude Code / cleon CLI sign-in (category only).
+    @Published var claudeCodeSignIn: ClaudeCodePlan.SignIn = .unchecked
+    /// cleon account tag for Claude Code (`@skailex`); empty = plain `claude` CLI.
+    @Published var cleonAccount: String {
+        didSet { defaults.set(cleonAccount, forKey: "cleonAccount") }
+    }
+    /// Detected cleon accounts from `~/.cleon` directory names (never credentials).
+    @Published var cleonAccounts: [String] = []
     /// Onboarding's "Signed in on this Mac": each agent CLI's own status check (category only).
     @Published var agentAccounts: [AgentCLI: AgentAccount] = [:]
     /// The onboarding page a first run left off on (`OnboardingStep.key`), so a
@@ -491,6 +499,7 @@ final class AppState: ObservableObject {
             d.set(first.model, forKey: "model")
             d.set(true, forKey: "providerPickedForMe")
         }
+        cleonAccount = d.string(forKey: "cleonAccount") ?? ""
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -544,7 +553,9 @@ final class AppState: ObservableObject {
             UserDefaults(suiteName: "com.apple.HIToolbox")?.array(forKey: "AppleEnabledInputSources") as? [[String: Any]])
     }
 
-    var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
+    var providerSpec: String {
+        BrainLaunch.spec(provider: provider, model: model, cleonAccount: cleonAccount)
+    }
 
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
     /// The voice is set to stay on this Mac: the Whisper server or a speech

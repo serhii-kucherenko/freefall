@@ -50,7 +50,20 @@ import Testing
     @Test func aWorkingModelGetsNoOffer() {
         #expect(ModelChoice.offer(provider: "OpenAI", chatgpt: .chatgpt, keySaved: { $0 == "OPENAI_API_KEY" }) == nil)
         #expect(ModelChoice.offer(provider: ChatGPTPlan.providerName, chatgpt: .chatgpt, keySaved: noKeys) == nil)
+        #expect(ModelChoice.offer(provider: ClaudeCodePlan.providerName, chatgpt: .missing, keySaved: noKeys,
+                                  claude: .signedIn) == nil)
         #expect(ModelChoice.offer(provider: "Local", chatgpt: .missing, keySaved: noKeys) == nil)
+    }
+
+    @Test func demoWithClaudeSignedInOffersTheClaudePlan() {
+        let offer = ModelChoice.offer(provider: "Demo", chatgpt: .missing, keySaved: noKeys, claude: .signedIn)
+        #expect(offer?.provider == ClaudeCodePlan.providerName)
+        #expect(offer?.title == "Use my Claude plan")
+    }
+
+    @Test func chatGPTPlanBeatsClaudeWhenBothAreSignedIn() {
+        let offer = ModelChoice.offer(provider: "Demo", chatgpt: .chatgpt, keySaved: noKeys, claude: .signedIn)
+        #expect(offer?.provider == ChatGPTPlan.providerName)
     }
 
     @Test func savingAKeyLeavesTheDemoModel() {

@@ -35,15 +35,21 @@ public enum ModelChoice {
 
     /// The offer for the selected provider, nil when it can already work.
     /// A Codex CLI signed in with ChatGPT comes first (no key to paste), then
-    /// a provider whose key is already saved, then Settings.
+    /// Claude Code / cleon when signed in, then a provider whose key is
+    /// already saved, then Settings.
     public static func offer(provider name: String, chatgpt: ChatGPTPlan.SignIn,
-                             keySaved: (String) -> Bool) -> Offer? {
+                             keySaved: (String) -> Bool,
+                             claude: ClaudeCodePlan.SignIn = .unchecked) -> Offer? {
         guard needsRealModel(provider: name, keySaved: keySaved) else { return nil }
         let p = BrainLaunch.provider(named: name)
         let why = p.scripted ? demoNotice : "\(p.name) needs a key before it can work."
         if chatgpt.usable {
             return Offer(provider: ChatGPTPlan.providerName, title: "Use my ChatGPT plan",
                          note: why + " You are signed in to ChatGPT in the Codex CLI, so Freefall can use that plan with no API key.")
+        }
+        if claude.usable {
+            return Offer(provider: ClaudeCodePlan.providerName, title: "Use my Claude plan",
+                         note: why + " You are signed in to Claude Code (or cleon), so Freefall can use that plan with no API key.")
         }
         if let ready = BrainLaunch.providers.first(where: { q in q.keyAccount.map(keySaved) ?? false }) {
             return Offer(provider: ready.name, title: "Use \(ready.name)",
@@ -93,15 +99,17 @@ public enum ModelChoice {
     /// 1. Providers with a key whose benchmark best overall passed every
     ///    safety check, cheapest per task first.
     /// 2. The ChatGPT plan, when the Codex CLI is signed in with ChatGPT.
-    /// 3. Any other provider with a key, in the Settings order, unless its
+    /// 3. The Claude plan, when Claude Code / cleon is signed in.
+    /// 4. Any other provider with a key, in the Settings order, unless its
     ///    model failed a safety check in the benchmark (a Gemini key alone
     ///    never makes Gemini 3.1 Flash Lite the default).
-    /// 4. Local (Ollama), when a vision model is already pulled.
-    /// 5. The Demo model: no key, no network, dry run only.
+    /// 5. Local (Ollama), when a vision model is already pulled.
+    /// 6. The Demo model: no key, no network, dry run only.
     /// The disclosure names the chosen provider's company before anything is
     /// sent (AppState.connect waits for that consent).
     public static func firstWorking(keySaved: (String) -> Bool, chatgpt: ChatGPTPlan.SignIn,
-                                    ollamaModels: [String], picks: ModelPicks = .shared) -> (provider: String, model: String) {
+                                    ollamaModels: [String], picks: ModelPicks = .shared,
+                                    claude: ClaudeCodePlan.SignIn = .unchecked) -> (provider: String, model: String) {
         let keyed = keyedProviders
         let measured = picks.measuredSafeOrder(vendors: keyed.map(\.vendor))
         for vendor in measured {
@@ -110,6 +118,7 @@ public enum ModelChoice {
             }
         }
         if chatgpt.usable { return (ChatGPTPlan.providerName, BrainLaunch.provider(named: ChatGPTPlan.providerName).defaultModel) }
+        if claude.usable { return (ClaudeCodePlan.providerName, BrainLaunch.provider(named: ClaudeCodePlan.providerName).defaultModel) }
         for p in keyed where !measured.contains(p.vendor) {
             let model = preselectedModel(provider: p.name, picks: picks)
             if let account = p.keyAccount, keySaved(account), !picks.unsafe(model) { return (p.name, model) }
@@ -119,10 +128,11 @@ public enum ModelChoice {
     }
 
     /// Whether `firstWorking` could still find a better model once the slow
-    /// checks (Codex sign-in, Ollama's list) answer: anything below the ChatGPT plan.
+    /// checks (Codex / Claude Code sign-in, Ollama's list) answer: anything
+    /// below a no-key plan.
     public static func mayImprove(provider name: String, picks: ModelPicks = .shared) -> Bool {
         let vendor = BrainLaunch.provider(named: name).vendor
-        if name == ChatGPTPlan.providerName { return false }
+        if name == ChatGPTPlan.providerName || name == ClaudeCodePlan.providerName { return false }
         return !picks.measuredSafeOrder(vendors: keyedProviders.map(\.vendor)).contains(vendor)
     }
 
@@ -134,8 +144,14 @@ public enum ModelChoice {
     /// Turning "Use my ChatGPT plan" off restores the provider from before,
     /// but never the Demo model (the user already chose a real one).
     public static func providerAfterChatGPTOff(previous: String?) -> String {
+        providerAfterPlanOff(previous: previous, excluding: ChatGPTPlan.providerName)
+    }
+
+    /// Turning a no-key plan (ChatGPT or Claude Code) off restores the
+    /// previous provider, never Demo and never the plan just left.
+    public static func providerAfterPlanOff(previous: String?, excluding: String) -> String {
         guard let previous, BrainLaunch.providers.contains(where: { $0.name == previous }),
-              !BrainLaunch.provider(named: previous).scripted, previous != ChatGPTPlan.providerName
+              !BrainLaunch.provider(named: previous).scripted, previous != excluding
         else { return defaultProvider }
         return previous
     }

@@ -286,13 +286,13 @@ public enum ClaudeCodePlan {
     /// Email + optional subscription from `.claude.json` (never tokens).
     public static func oauthMeta(from data: Data) -> (email: String?, subscription: String?) {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return (nil, nil)
+            return (email: nil, subscription: nil)
         }
         let email = ((obj["oauthAccount"] as? [String: Any])?["emailAddress"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let sub = (obj["subscriptionType"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (email.flatMap { $0.isEmpty ? nil : $0 },
-                sub.flatMap { $0.isEmpty ? nil : $0 })
+        return (email: email.flatMap { $0.isEmpty ? nil : $0 },
+                subscription: sub.flatMap { $0.isEmpty ? nil : $0 })
     }
 
     /// Status + quota for one bare account name.
@@ -304,7 +304,8 @@ public enum ClaudeCodePlan {
         let main = mainAccountName(cleonHome: cleonHome, readText: readText)
         let (weeklyReserve, fiveReserve) = reserves(cleonHome: cleonHome, readText: readText)
         let paths = accountPaths(name: name, cleonHome: cleonHome, userHome: userHome, main: main)
-        let meta = readData(paths.claudeJSON).map(oauthMeta(from:)) ?? (nil, nil)
+        let meta: (email: String?, subscription: String?) =
+            readData(paths.claudeJSON).map(oauthMeta(from:)) ?? (email: nil, subscription: nil)
         let loggedIn = meta.email != nil
         let quotaObj: [String: Any]? = {
             guard loggedIn, let data = readData(paths.quotaJSON),

@@ -126,3 +126,123 @@ def test_doctor_lines_come_from_detect_only():
     assert lines[0] == "ChatGPT (codex): signed in; use provider chatgpt: (no API key)"
     assert lines[1] == "Claude (claude): not found"
     assert lines[2] == "Antigravity (agy): not found"
+
+
+# ---------------------------------------------------------------------------
+# cleon account discovery + quota (matches bin/cleon on macOS)
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_cleon_order_filters_artifacts_and_desktop_folders(tmp_path: Path):
+    root = tmp_path / ".cleon"
+    for name in ("doe", "talent", "kucherenko", "serhii", "artifacts", "desktop-doe", "desktop-skailex"):
+        (root / name).mkdir(parents=True)
+    _write(root / ".main", "kucherenko\n")
+    _write(root / "order", "doe\ntalent\nkucherenko\nserhii\n")
+    names = accounts.list_cleon_account_names(env={"CLEON_HOME": str(root)}, home=tmp_path)
+    assert names == ["doe", "talent", "kucherenko", "serhii"]
+    assert accounts.list_cleon_accounts(env={"CLEON_HOME": str(root)}, home=tmp_path) == [
+        "@doe",
+        "@talent",
+        "@kucherenko",
+        "@serhii",
+    ]
+
+
+def test_cleon_without_order_only_folders_with_claude_json_plus_main(tmp_path: Path):
+    root = tmp_path / ".cleon"
+    (root / "skailex").mkdir(parents=True)
+    _write(root / "skailex" / ".claude.json", "{}")
+    (root / "artifacts").mkdir()
+    (root / "desktop-talent").mkdir()
+    (root / "empty").mkdir()
+    assert accounts.list_cleon_account_names(env={"CLEON_HOME": str(root)}, home=tmp_path) == [
+        "main",
+        "skailex",
+    ]
+    _write(root / ".main", "kucherenko\n")
+    assert accounts.list_cleon_account_names(env={"CLEON_HOME": str(root)}, home=tmp_path) == [
+        "kucherenko",
+        "skailex",
+    ]
+
+
+def test_cleon_main_account_paths_and_status(tmp_path: Path):
+    root = tmp_path / ".cleon"
+    root.mkdir()
+    _write(root / ".main", "kucherenko\n")
+    _write(root / "order", "kucherenko\ndoe\n")
+    (root / "doe").mkdir()
+    _write(tmp_path / ".claude.json", '{"oauthAccount": {"emailAddress": "main@example.com"}}')
+    _write(
+        tmp_path / ".claude" / "quota.json",
+        '{"account": "main@example.com", "updated_at": 1000000,'
+        ' "five_hour": {"used_percentage": 33, "resets_at": 1000600},'
+        ' "seven_day": {"used_percentage": 40, "resets_at": 1086400}}',
+    )
+    _write(root / "doe" / ".claude.json", "{}")  # not logged in
+    now = 1_000_000.0
+    statuses = accounts.cleon_account_statuses(env={"CLEON_HOME": str(root)}, home=tmp_path, now=now)
+    assert [s.name for s in statuses] == ["kucherenko", "doe"]
+    main = statuses[0]
+    assert main.email == "main@example.com"
+    assert main.logged_in and main.status == "ready"
+    assert main.five_hour.used_percentage == 33 and main.five_hour.resets_at == 1_000_600
+    assert main.seven_day.used_percentage == 40
+    assert statuses[1].status == "not_logged_in" and statuses[1].status_label == "Not logged in"
+
+
+def test_cleon_quota_expired_mismatch_missing_and_near_limit(tmp_path: Path):
+    root = tmp_path / ".cleon"
+    (root / "doe").mkdir(parents=True)
+    _write(root / ".main", "main\n")
+    _write(root / "order", "doe\n")
+    _write(root / ".reserve-5h", "5\n")
+    _write(root / ".reserve", "5\n")
+    _write(root / "doe" / ".claude.json", '{"oauthAccount": {"emailAddress": "doe@example.com"}}')
+    now = 1_000_000.0
+
+    # Expired 5h window → 0%; missing weekly on a matching file → 0% known.
+    _write(
+        root / "doe" / "quota.json",
+        '{"account": "doe@example.com", "five_hour": {"used_percentage": 90, "resets_at": 999000}}',
+    )
+    st = accounts.cleon_account_status("doe", env={"CLEON_HOME": str(root)}, home=tmp_path, now=now)
+    assert st.five_hour == accounts.QuotaWindow(0, None, True)
+    assert st.seven_day == accounts.QuotaWindow(0, None, True)
+    assert st.quota_known and st.status == "ready"
+
+    # Mismatched account email → stale / unknown quota.
+    _write(
+        root / "doe" / "quota.json",
+        '{"account": "other@example.com", "five_hour": {"used_percentage": 50, "resets_at": 1000600},'
+        ' "seven_day": {"used_percentage": 50, "resets_at": 1086400}}',
+    )
+    st = accounts.cleon_account_status("doe", env={"CLEON_HOME": str(root)}, home=tmp_path, now=now)
+    assert not st.quota_known
+    assert st.five_hour.known is False and st.seven_day.known is False
+
+    # Near the 5h reserve (96% with reserve 5 → max 95).
+    _write(
+        root / "doe" / "quota.json",
+        '{"account": "doe@example.com",'
+        ' "five_hour": {"used_percentage": 96, "resets_at": 1000600},'
+        ' "seven_day": {"used_percentage": 10, "resets_at": 1086400}}',
+    )
+    st = accounts.cleon_account_status("doe", env={"CLEON_HOME": str(root)}, home=tmp_path, now=now)
+    assert st.status == "near_limit" and st.status_label == "Near limit"
+    assert st.five_hour.used_percentage == 96
+
+
+def test_cleon_format_reset_span_and_quota_line():
+    assert accounts.format_reset_span(31 * 60) == "31m"
+    assert accounts.format_reset_span(3600 + 12 * 60) == "1h 12m"
+    assert accounts.format_reset_span(3 * 86400 + 20 * 3600) == "3d 20h"
+    window = accounts.QuotaWindow(33, 1_000_000 + 31 * 60, True)
+    assert accounts.format_quota_line(window, now=1_000_000) == "33% · resets in 31m"
+    assert accounts.format_quota_line(window, now=1_000_000, label="5h") == "5h 33% · resets in 31m"
+    assert accounts.format_quota_line(accounts.QuotaWindow(0, None, False)) == "—"

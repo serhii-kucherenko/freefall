@@ -118,15 +118,27 @@ def test_parse_cleon_rest_any_account():
         claude_code.parse_cleon_rest("@BAD")
 
 
-def test_list_cleon_accounts_from_directory_names_only(tmp_path):
+def test_list_cleon_accounts_follows_order_and_skips_non_accounts(tmp_path):
     root = tmp_path / ".cleon"
-    (root / "skailex").mkdir(parents=True)
-    (root / "kucherenko").mkdir()
-    (root / ".shared").mkdir()
+    for name in ("doe", "talent", "kucherenko", "artifacts", "desktop-doe"):
+        (root / name).mkdir(parents=True)
+    (root / ".main").write_text("kucherenko\n", encoding="utf-8")
+    (root / "order").write_text("doe\ntalent\nkucherenko\n", encoding="utf-8")
+    (root / "skailex").mkdir()
     (root / "skailex" / "credentials.json").write_text("secret", encoding="utf-8")
     found = claude_code.list_cleon_accounts(env={"CLEON_HOME": str(root)})
-    assert found == ["@kucherenko", "@skailex"]
+    assert found == ["@doe", "@talent", "@kucherenko"]
     assert claude_code.list_cleon_accounts(env={}, home=tmp_path / "nobody") == []
+
+
+def test_list_cleon_accounts_without_order_requires_claude_json(tmp_path):
+    root = tmp_path / ".cleon"
+    (root / "skailex").mkdir(parents=True)
+    (root / "skailex" / ".claude.json").write_text("{}", encoding="utf-8")
+    (root / "artifacts").mkdir()
+    (root / "desktop-app").mkdir()
+    (root / "empty").mkdir()
+    assert claude_code.list_cleon_account_names(env={"CLEON_HOME": str(root)}) == ["main", "skailex"]
 
 
 # ------------------------------------------------------------------ finding

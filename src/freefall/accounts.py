@@ -16,7 +16,10 @@ A ChatGPT sign-in maps to `chatgpt:` (Codex CLI). A Claude Code sign-in maps
 to `claude-code:` or any `cleon:@account` (Claude Code CLI / cleon wrapper;
 Freefall only runs the CLI and never copies OAuth tokens). There is no
 Antigravity route yet. Kept in step with
-app/Sources/FreefallCore/AgentAccounts.swift.
+app/Sources/FreefallCore/AgentAccounts.swift and ClaudeCodePlan.swift.
+
+Cleon account discovery and quota helpers live in `providers.claude_code` and
+are re-exported here so the CLI/brain and Swift switcher stay consistent.
 """
 
 from __future__ import annotations
@@ -31,6 +34,19 @@ from pathlib import Path
 from typing import Callable
 
 from .providers import chatgpt
+from .providers.claude_code import (  # noqa: F401 — public helpers for CLI / tests
+    CleonAccountStatus,
+    QuotaWindow,
+    cleon_account_status,
+    cleon_account_statuses,
+    cleon_home,
+    cleon_main_name,
+    cleon_reserves,
+    format_quota_line,
+    format_reset_span,
+    list_cleon_account_names,
+    list_cleon_accounts,
+)
 
 TIMEOUT = 5.0  # seconds per status command
 LIMIT = 64 * 1024  # bytes of output read, at most

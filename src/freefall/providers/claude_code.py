@@ -19,11 +19,15 @@ What Freefall does and does not do here:
   owned by root or the user and not writable by others. It never installs or
   downloads the CLI, and every Claude command runs with that one path, a
   trimmed environment (no API keys) and an empty folder as working folder.
-- It never reads, copies or forwards the user's Claude credentials or OAuth
-  tokens. It only runs the CLI, which signs in by itself; sign-in state comes
-  from `claude auth status` / `cleon @account auth status`, whose output is
-  classified and never printed. Account tags for the macOS picker come from
-  directory names under `~/.cleon` (or CLEON_HOME), never from credential files.
+- It never copies or forwards the user's Claude credentials or OAuth tokens.
+  It runs the CLI for planning; sign-in probes use `claude auth status` /
+  `cleon @account auth status` (classified, never printed). For the macOS
+  account switcher it also reads only local metadata that cleon itself uses:
+  `oauthAccount.emailAddress` (and optional plan) from `.claude.json`, plus
+  usage percentages from `quota.json` — never tokens or key material. Account
+  discovery follows cleon's `accounts()` rules (`order`, `.main`, folders with
+  `.claude.json`), so non-account dirs such as `artifacts/` or `desktop-*`
+  are not listed.
 - Claude runs locked down: no built-in tools (`--tools ""`), every MCP tool
   denied (`--disallowedTools mcp__*`), no project MCP (`--strict-mcp-config`),
   permission prompts denied (`dontAsk` / `permission-prompts none`), sessions
@@ -46,6 +50,8 @@ import os
 import re
 import shlex
 import subprocess
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
@@ -139,26 +145,260 @@ def parse_cleon_rest(rest: str) -> tuple[str, str]:
 
 
 def cleon_home(env: dict[str, str] | None = None, home: Path | None = None) -> Path:
-    """Folder that holds cleon account directories (`~/.cleon` or CLEON_HOME)."""
+    """Folder that holds cleon accounts (`~/.cleon` or CLEON_HOME), symlinks resolved."""
     env = os.environ if env is None else env
     raw = (env.get("CLEON_HOME") or "").strip()
-    if raw:
-        return Path(os.path.expanduser(raw))
-    return (home or Path.home()) / ".cleon"
+    path = Path(os.path.expanduser(raw)) if raw else (home or Path.home()) / ".cleon"
+    try:
+        return path.resolve()
+    except OSError:
+        return path
+
+
+def cleon_main_name(root: Path) -> str:
+    """Name of the ~/.claude account from `~/.cleon/.main` (default `main`)."""
+    try:
+        name = (root / ".main").read_text(encoding="utf-8").strip()
+    except OSError:
+        name = ""
+    return name or "main"
+
+
+def _read_reserve(path: Path, default: int = 5) -> int:
+    """0–99 from a cleon reserve file; default 5 (same as cleon's saved_reserve)."""
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return default
+    if re.fullmatch(r"0|[1-9][0-9]?", text):
+        return int(text)
+    return default
+
+
+def cleon_reserves(root: Path) -> tuple[int, int]:
+    """(weekly_reserve_pct, five_hour_reserve_pct) from `.reserve` / `.reserve-5h`."""
+    return _read_reserve(root / ".reserve"), _read_reserve(root / ".reserve-5h")
+
+
+def list_cleon_account_names(env: dict[str, str] | None = None, home: Path | None = None) -> list[str]:
+    """Bare account names in cleon priority order (matches `accounts()` in bin/cleon).
+
+    Reads `order` (if present and non-empty) plus `.main`, deduplicated. Keeps a
+    name when it is the main account or `CLEON_HOME/<name>` is a directory.
+    Only when `order` is absent/empty, also includes subdirectories that contain
+    `.claude.json`. Non-account folders such as `artifacts/` or `desktop-*` are
+    therefore skipped unless they appear in `order` and exist as directories.
+    """
+    root = cleon_home(env, home)
+    if not root.is_dir():
+        return []
+    main = cleon_main_name(root)
+    order_lines: list[str] = []
+    try:
+        order_lines = [ln.strip() for ln in (root / "order").read_text(encoding="utf-8").splitlines() if ln.strip()]
+    except OSError:
+        pass
+
+    candidates: list[str] = [*order_lines, main]
+    if not order_lines:
+        try:
+            for child in sorted(root.iterdir(), key=lambda p: p.name):
+                if child.is_dir() and not child.name.startswith(".") and (child / ".claude.json").is_file():
+                    candidates.append(child.name)
+        except OSError:
+            pass
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for name in candidates:
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        if name == main or (root / name).is_dir():
+            out.append(name)
+    return out
 
 
 def list_cleon_accounts(env: dict[str, str] | None = None, home: Path | None = None) -> list[str]:
-    """Account tags (`@skailex`, ...) from directory names under the cleon home.
+    """Account tags (`@skailex`, ...) in cleon priority order for the picker."""
+    return [f"@{n}" for n in list_cleon_account_names(env, home) if _ACCOUNT_NAME.match(n)]
 
-    Only folder names are read — never credential files inside them. Dot
-    entries (`.shared`, `.removed`, …) are skipped.
-    """
-    root = cleon_home(env, home)
+
+def cleon_account_paths(
+    name: str, *, root: Path, user_home: Path, main: str | None = None
+) -> tuple[Path, Path, Path]:
+    """`(config_dir, claude_json, quota_json)` for a cleon account name."""
+    main = main if main is not None else cleon_main_name(root)
+    if name == main:
+        config = user_home / ".claude"
+        return config, user_home / ".claude.json", config / "quota.json"
+    config = root / name
+    return config, config / ".claude.json", config / "quota.json"
+
+
+@dataclass(frozen=True)
+class QuotaWindow:
+    """One rate-limit window from `quota.json` (5h or weekly)."""
+
+    used_percentage: int
+    resets_at: int | None  # Unix seconds; None when unknown or already reset
+    known: bool  # False when quota is missing, mismatched, or the window was omitted with no file
+
+
+@dataclass(frozen=True)
+class CleonAccountStatus:
+    """Structured status for one cleon account (Settings / CLI)."""
+
+    name: str
+    email: str | None
+    logged_in: bool
+    subscription: str | None
+    five_hour: QuotaWindow
+    seven_day: QuotaWindow
+    quota_known: bool
+    status: str  # ready | near_limit | not_logged_in
+    reserve_weekly: int
+    reserve_5h: int
+
+    @property
+    def tag(self) -> str:
+        return f"@{self.name}"
+
+    @property
+    def status_label(self) -> str:
+        if self.status == "not_logged_in":
+            return "Not logged in"
+        if self.status == "near_limit":
+            return "Near limit"
+        return "Ready"
+
+
+def format_reset_span(seconds: int) -> str:
+    """Relative reset string like cleon's `span`: `2d 3h`, `1h 12m`, or `5m`."""
+    t = max(0, int(seconds))
+    if t >= 86400:
+        return f"{t // 86400}d {(t % 86400) // 3600}h"
+    if t >= 3600:
+        return f"{t // 3600}h {(t % 3600) // 60}m"
+    return f"{t // 60}m"
+
+
+def format_quota_line(window: QuotaWindow, *, now: float | None = None, label: str | None = None) -> str:
+    """Compact quota line: `33% · resets in 31m`, or `—` when unknown."""
+    if not window.known:
+        return "—" if label is None else f"{label} —"
+    parts = [f"{window.used_percentage}%"]
+    if window.resets_at is not None:
+        now = time.time() if now is None else now
+        remaining = int(window.resets_at - now)
+        if remaining > 0:
+            parts.append(f"resets in {format_reset_span(remaining)}")
+    text = " · ".join(parts)
+    return f"{label} {text}" if label else text
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
     try:
-        names = sorted(p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith("."))
-    except OSError:
-        return []
-    return [f"@{n}" for n in names if _ACCOUNT_NAME.match(n)]
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _oauth_meta(claude_json: Path) -> tuple[str | None, str | None]:
+    """`(email, subscriptionType)` from `.claude.json`; tokens are never read."""
+    data = _read_json(claude_json)
+    if not data:
+        return None, None
+    oauth = data.get("oauthAccount")
+    email = None
+    if isinstance(oauth, dict):
+        raw = oauth.get("emailAddress")
+        if isinstance(raw, str) and raw.strip():
+            email = raw.strip()
+    sub = data.get("subscriptionType")
+    subscription = sub.strip() if isinstance(sub, str) and sub.strip() else None
+    return email, subscription
+
+
+def _quota_window(data: dict[str, Any] | None, key: str, *, email: str | None, now: float) -> QuotaWindow:
+    """Parse one window the way cleon's `window()` does (mismatch / expired → 0)."""
+    unknown = QuotaWindow(used_percentage=0, resets_at=None, known=False)
+    if not email or not data:
+        return unknown
+    if data.get("account", email) != email:
+        return unknown
+    raw = data.get(key)
+    if not isinstance(raw, dict):
+        # File matches this login but the window is absent: treat as 0% known.
+        return QuotaWindow(used_percentage=0, resets_at=None, known=True)
+    resets = raw.get("resets_at")
+    try:
+        resets_at = int(float(resets)) if resets is not None else 0
+    except (TypeError, ValueError):
+        resets_at = 0
+    if resets_at <= now:
+        return QuotaWindow(used_percentage=0, resets_at=None, known=True)
+    used = raw.get("used_percentage", 0)
+    try:
+        pct = max(0, int(float(used)))
+    except (TypeError, ValueError):
+        pct = 0
+    return QuotaWindow(used_percentage=pct, resets_at=resets_at, known=True)
+
+
+def cleon_account_status(
+    name: str,
+    *,
+    env: dict[str, str] | None = None,
+    home: Path | None = None,
+    now: float | None = None,
+) -> CleonAccountStatus:
+    """Status + quota for one account name (bare, without `@`)."""
+    env = os.environ if env is None else env
+    user_home = home or Path.home()
+    root = cleon_home(env, user_home)
+    main = cleon_main_name(root)
+    reserve_weekly, reserve_5h = cleon_reserves(root)
+    _, claude_json, quota_path = cleon_account_paths(name, root=root, user_home=user_home, main=main)
+    email, subscription = _oauth_meta(claude_json)
+    logged_in = email is not None
+    now_ts = time.time() if now is None else now
+    quota = _read_json(quota_path) if logged_in else None
+    quota_known = bool(
+        logged_in and quota is not None and quota.get("account", email) == email
+    )
+    five = _quota_window(quota, "five_hour", email=email, now=now_ts)
+    week = _quota_window(quota, "seven_day", email=email, now=now_ts)
+    if not logged_in:
+        status = "not_logged_in"
+    elif five.used_percentage >= 100 - reserve_5h or week.used_percentage >= 100 - reserve_weekly:
+        status = "near_limit"
+    else:
+        status = "ready"
+    return CleonAccountStatus(
+        name=name,
+        email=email,
+        logged_in=logged_in,
+        subscription=subscription,
+        five_hour=five,
+        seven_day=week,
+        quota_known=quota_known,
+        status=status,
+        reserve_weekly=reserve_weekly,
+        reserve_5h=reserve_5h,
+    )
+
+
+def cleon_account_statuses(
+    env: dict[str, str] | None = None, home: Path | None = None, now: float | None = None
+) -> list[CleonAccountStatus]:
+    """Status + quota for every discovered cleon account, in priority order."""
+    return [
+        cleon_account_status(n, env=env, home=home, now=now)
+        for n in list_cleon_account_names(env, home)
+        if _ACCOUNT_NAME.match(n)
+    ]
 
 
 def resolve_binary(
